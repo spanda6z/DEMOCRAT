@@ -366,8 +366,11 @@ async function editPanel(chat, messageId, text, replyMarkup) {
     await rememberDashboardMessage(sent);
     return sent;
   }
+  state.dashboardMessageId = messageId;
   try {
-    return await bot.editMessageText(text,{chat_id:chat,message_id:messageId,reply_markup:replyMarkup});
+    const edited = await bot.editMessageText(text,{chat_id:chat,message_id:messageId,reply_markup:replyMarkup});
+    try { await saveSettings(); } catch(e) { console.error("Could not persist dashboard message ID:",e.message); }
+    return edited;
   } catch(e) {
     if (String(e.message).includes("message is not modified")) return;
     if (/message to edit not found|message_id_invalid|message can't be edited/i.test(String(e.message))) {
@@ -476,7 +479,7 @@ async function handleCommand(msg, command) {
       try { funds = await balances(); } catch(e) { state.errors++; }
       return await reply(chat,(owner ? "👛 Public wallet:\n"+owner.toBase58() : "No public wallet configured.")+"\n\nSOL: "+funds.sol+"\nToken: "+funds.token+"\n\nDeposit instructions: verify this address in your own wallet before sending funds. The bot cannot move funds.");
     }
-    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/strategy — open inline strategy selector\n/generatewallet — create a Solana wallet\n/wallet — show saved generated wallet\n/wallet backup — reveal saved key in private chat\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/halt — emergency trading stop\n/resume — unlock trading\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\n/wallet — balances\nEvery swap requires your confirmation; no automated trading.");
+    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/strategy — open inline strategy selector\n/generatewallet — create a Solana wallet\n/wallet — show saved generated wallet\n/wallet backup — reveal saved key in private chat\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/halt — emergency trading stop\n/resume — unlock trading\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\nEvery swap requires your confirmation; no automated trading.");
   } catch(e) {
     state.errors++;
     console.error("Command failed:",e.message);
