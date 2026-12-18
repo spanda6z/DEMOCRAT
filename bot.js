@@ -48,7 +48,7 @@ const profiles = {
   normal: { label: "⚡ Normal", requiredSol: 3.5, minBuySol: 0.15, maxBuySol: 0.30, interval: "8–45s", description: "Medium-sized randomized buys at a moderate pace." },
   stealth: { label: "👻 Stealth", requiredSol: 2, minBuySol: 0.08, maxBuySol: 0.15, interval: "30–120s", description: "Smaller randomized buys at a slower pace." }
 };
-const state = { running:false, tradingHalted:true, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
+const state = { running:false, tradingHalted:true, strategy:"normal", strategyConfigured:false, started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
 const pendingOrders = new Map();
 const activeExecutions = new Map();
 let marketCache = { at:0, pair:null };
@@ -63,13 +63,15 @@ function emergencyStop() {
 async function initSettings() {
   if (!pool) { console.warn("DATABASE_URL not set; settings and alerts will be temporary."); return; }
   await pool.query("CREATE TABLE IF NOT EXISTS bot_trade_limits (id TEXT PRIMARY KEY, day DATE NOT NULL, spent_lamports BIGINT NOT NULL DEFAULT 0)");
-  await pool.query("CREATE TABLE IF NOT EXISTS bot_settings (id TEXT PRIMARY KEY, strategy TEXT NOT NULL DEFAULT 'normal', price_alert JSONB, alert_active BOOLEAN NOT NULL DEFAULT FALSE, dashboard_message_id BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("CREATE TABLE IF NOT EXISTS bot_settings (id TEXT PRIMARY KEY, strategy TEXT NOT NULL DEFAULT 'normal', price_alert JSONB, alert_active BOOLEAN NOT NULL DEFAULT FALSE, dashboard_message_id BIGINT, strategy_configured BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
   await pool.query("ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS dashboard_message_id BIGINT");
+  await pool.query("ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS strategy_configured BOOLEAN NOT NULL DEFAULT FALSE");
   await pool.query("CREATE TABLE IF NOT EXISTS bot_wallets (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, encrypted_secret TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
-  const result = await pool.query("SELECT strategy, price_alert, alert_active, dashboard_message_id FROM bot_settings WHERE id=$1", [String(chatId)]);
+  const result = await pool.query("SELECT strategy, strategy_configured, price_alert, alert_active, dashboard_message_id FROM bot_settings WHERE id=$1", [String(chatId)]);
   if (result.rowCount) {
     const row = result.rows[0];
     if (profiles[row.strategy]) state.strategy = row.strategy;
+    state.strategyConfigured = row.strategy_configured === true;
     state.alert = row.price_alert;
     state.alertActive = row.alert_active;
     state.dashboardMessageId = row.dashboard_message_id ? Number(row.dashboard_message_id) : null;
@@ -80,8 +82,8 @@ async function initSettings() {
 async function saveSettings() {
   if (!pool) return;
   await pool.query(
-    "INSERT INTO bot_settings (id,strategy,price_alert,alert_active,dashboard_message_id,updated_at) VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (id) DO UPDATE SET strategy=EXCLUDED.strategy, price_alert=EXCLUDED.price_alert, alert_active=EXCLUDED.alert_active, dashboard_message_id=COALESCE(EXCLUDED.dashboard_message_id,bot_settings.dashboard_message_id), updated_at=NOW()",
-    [String(chatId),state.strategy,state.alert ? JSON.stringify(state.alert) : null,state.alertActive,state.dashboardMessageId]
+    "INSERT INTO bot_settings (id,strategy,strategy_configured,price_alert,alert_active,dashboard_message_id,updated_at) VALUES ($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT (id) DO UPDATE SET strategy=EXCLUDED.strategy, strategy_configured=EXCLUDED.strategy_configured, price_alert=EXCLUDED.price_alert, alert_active=EXCLUDED.alert_active, dashboard_message_id=COALESCE(EXCLUDED.dashboard_message_id,bot_settings.dashboard_message_id), updated_at=NOW()",
+    [String(chatId),state.strategy,state.strategyConfigured,state.alert ? JSON.stringify(state.alert) : null,state.alertActive,state.dashboardMessageId]
   );
 }
 function moneyPrice(n) { return "$" + Number(n).toPrecision(8); }
@@ -356,7 +358,7 @@ async function dashboard() {
     "━━━━━━━━━━━━━━━━━━",
     "📡 STATUS",
     state.running ? "🟢 Monitoring enabled" : "⚫ Monitoring stopped",
-    "🎯 Strategy preset: " + p.label,
+    "🎯 Strategy preset: " + (state.strategyConfigured ? p.label : "Not selected — configure before starting"),
     "💰 Suggested funding reserve: " + p.requiredSol + " SOL",
     "🛒 Example buy range: " + p.minBuySol.toFixed(2) + "–" + p.maxBuySol.toFixed(2) + " SOL",
     "⏱ Reference interval: " + p.interval,
@@ -411,13 +413,14 @@ async function show(chat, messageId) {
 }
 async function startMonitoring(chat, messageId) {
   try {
+    if (!state.strategyConfigured) throw new Error("Choose and save a strategy first. Tap Strategy, select Aggressive, Normal or Stealth, then tap Start again.");
     if (!owner) throw new Error("SOLANA_PUBLIC_KEY is not configured, so the wallet balance cannot be checked.");
     const funds = await balances();
     if (!Number.isFinite(funds.solAmount) || !Number.isFinite(funds.tokenAmount)) {
       throw new Error("The wallet balance could not be verified. Monitoring remains stopped.");
     }
-    if (funds.solAmount <= 0 && funds.tokenAmount <= 0) {
-      throw new Error("The configured wallet has 0 SOL and 0 target tokens. Fund it before starting.");
+    if (funds.solAmount < profiles[state.strategy].requiredSol) {
+      throw new Error("Selected strategy requires at least " + profiles[state.strategy].requiredSol + " SOL in the configured wallet. Detected: " + funds.solAmount.toFixed(4) + " SOL. Fund the wallet and try Start again.");
     }
     state.running = true;
     if (!state.started) state.started = Date.now();
@@ -487,9 +490,9 @@ async function walletInfo(chat, backup=false, isPrivate=true) {
   return reply(chat,"⚠️ PRIVATE KEY BACKUP — KEEP SECRET\n\nWallet:\n"+row.public_key+"\n\nBase58 private key:\n"+secret+"\n\nNever forward this message, share screenshots, or store it in cloud notes. Anyone with this key can transfer all assets.");
 }
 
-async function strategyMenu(chat, messageId) {
+async function strategyMenu(chat, messageId, requireSelection=false) {
   const p = profiles[state.strategy];
-  const text = "🎯 SELECT STRATEGY\\n\\nChoose a trading profile. Required SOL is a suggested reserve to cover multiple trades and network/route fees; it is not a charge.\\n\\n🔥 AGGRESSIVE — 5 SOL reserve\\nLarger example buys: 0.30–0.70 SOL\\n⚡ NORMAL — 3.5 SOL reserve\\nMedium example buys: 0.15–0.30 SOL\\n👻 STEALTH — 2 SOL reserve\\nSmaller example buys: 0.08–0.15 SOL\\n\\nThe bot can select a random buy size inside the selected range, subject to balance and risk caps. These are example ranges, not a promise of execution.\\n\\nCURRENT: " + p.label + "\\nFunding reserve: " + p.requiredSol + " SOL\\nBuy range: " + p.minBuySol.toFixed(2) + "–" + p.maxBuySol.toFixed(2) + " SOL\\nReference interval: " + p.interval + "\\n" + p.description;
+  const text = (requireSelection ? "⚙️ SETUP REQUIRED\\nChoose a strategy before starting. Select one below, review its funding requirement, then return to the dashboard and tap Start.\\n\\n" : "") + "🎯 SELECT STRATEGY\\n\\nChoose a trading profile. Required SOL is a suggested reserve to cover multiple trades and network/route fees; it is not a charge.\\n\\n🔥 AGGRESSIVE — 5 SOL reserve\\nLarger example buys: 0.30–0.70 SOL\\n⚡ NORMAL — 3.5 SOL reserve\\nMedium example buys: 0.15–0.30 SOL\\n👻 STEALTH — 2 SOL reserve\\nSmaller example buys: 0.08–0.15 SOL\\n\\nThe bot can select a random buy size inside the selected range, subject to balance and risk caps. These are example ranges, not a promise of execution.\\n\\nCURRENT: " + p.label + "\\nFunding reserve: " + p.requiredSol + " SOL\\nBuy range: " + p.minBuySol.toFixed(2) + "–" + p.maxBuySol.toFixed(2) + " SOL\\nReference interval: " + p.interval + "\\n" + p.description;
   return editPanel(chat,messageId || state.dashboardMessageId,text,{inline_keyboard:[
     [{text:"🔥 Aggressive · 5 SOL",callback_data:"set:aggressive"}],
     [{text:"⚡ Normal · 3.5 SOL",callback_data:"set:normal"}],
@@ -501,12 +504,12 @@ async function handleCommand(msg, command) {
   if (!authorized(msg.chat.id)) return;
   const chat = msg.chat.id;
   try {
-    if (command === "start") return await startMonitoring(chat);
+    if (command === "start") return await show(chat);
     if (command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
     if (command === "generatewallet") return await generateWallet(msg);
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
     if (command === "halt") { const interrupted = emergencyStop(); return await reply(chat,"🛑 EMERGENCY STOP ACTIVE. Pending quotes cancelled and "+interrupted+" in-flight execution request(s) aborted. Already-submitted blockchain transactions cannot be reversed; check Solscan for any request that was already sent."); }
-    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. The current bot still supports manually confirmed swaps only; Start does not initiate an automatic strategy engine."); }
+    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Manual trading unlocked. Strategy Start currently controls monitoring only; the automatic trading engine is not implemented."); }
     if (command === "stop") {
       state.running = false; state.started = 0;
       return await reply(chat,"⏹ Monitoring stopped. No trades were running.",keyboard());
@@ -558,6 +561,10 @@ bot.on("callback_query", async q => {
       return await executePendingTrade(chat,id);
     }
     if (action === "start") {
+      if (!state.strategyConfigured) {
+        await bot.answerCallbackQuery(q.id,{text:"Select a strategy first"});
+        return await strategyMenu(chat,q.message.message_id,true);
+      }
       const started = await startMonitoring(chat,q.message.message_id);
       await bot.answerCallbackQuery(q.id,{text:started ? "Monitoring enabled" : "Start blocked: check wallet balance"});
       return;
@@ -587,6 +594,7 @@ bot.on("callback_query", async q => {
       const key = action.split(":")[1];
       if (!profiles[key]) throw new Error("Unknown strategy preset");
       state.strategy = key;
+      state.strategyConfigured = true;
       await saveSettings();
       await bot.answerCallbackQuery(q.id,{text:profiles[key].requiredSol+" SOL required"});
       return await show(chat,q.message.message_id);
