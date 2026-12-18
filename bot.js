@@ -44,11 +44,11 @@ const pool = process.env.DATABASE_URL ? new Pool({ connectionString:process.env.
 const connection = new Connection(process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com", "confirmed");
 const schedule = [[8,12],[14,18],[20,23]];
 const profiles = {
-  aggressive: { label: "🔥 Aggressive", size: "0.30 SOL", interval: "5–20s" },
-  normal: { label: "⚡ Normal", size: "0.17 SOL", interval: "8–45s" },
-  stealth: { label: "👻 Stealth", size: "0.09 SOL", interval: "30–120s" }
+  aggressive: { label: "🔥 Aggressive", requiredSol: 5, interval: "5–20s" },
+  normal: { label: "⚡ Normal", requiredSol: 3.5, interval: "8–45s" },
+  stealth: { label: "👻 Stealth", requiredSol: 2, interval: "30–120s" }
 };
-const state = { running:false, tradingHalted:true, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false };
+const state = { running:false, tradingHalted:true, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
 const pendingOrders = new Map();
 let marketCache = { at:0, pair:null };
 
@@ -56,13 +56,16 @@ function authorized(id) { return String(id) === String(chatId); }
 async function initSettings() {
   if (!pool) { console.warn("DATABASE_URL not set; settings and alerts will be temporary."); return; }
   await pool.query("CREATE TABLE IF NOT EXISTS bot_trade_limits (id TEXT PRIMARY KEY, day DATE NOT NULL, spent_lamports BIGINT NOT NULL DEFAULT 0)");
-  await pool.query("CREATE TABLE IF NOT EXISTS bot_settings (id TEXT PRIMARY KEY, strategy TEXT NOT NULL DEFAULT 'normal', price_alert JSONB, alert_active BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
-  const result = await pool.query("SELECT strategy, price_alert, alert_active FROM bot_settings WHERE id=$1", [String(chatId)]);
+  await pool.query("CREATE TABLE IF NOT EXISTS bot_settings (id TEXT PRIMARY KEY, strategy TEXT NOT NULL DEFAULT 'normal', price_alert JSONB, alert_active BOOLEAN NOT NULL DEFAULT FALSE, dashboard_message_id BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  await pool.query("ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS dashboard_message_id BIGINT");
+  await pool.query("CREATE TABLE IF NOT EXISTS bot_wallets (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, encrypted_secret TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  const result = await pool.query("SELECT strategy, price_alert, alert_active, dashboard_message_id FROM bot_settings WHERE id=$1", [String(chatId)]);
   if (result.rowCount) {
     const row = result.rows[0];
     if (profiles[row.strategy]) state.strategy = row.strategy;
     state.alert = row.price_alert;
     state.alertActive = row.alert_active;
+    state.dashboardMessageId = row.dashboard_message_id ? Number(row.dashboard_message_id) : null;
   } else {
     await pool.query("INSERT INTO bot_settings (id,strategy) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING", [String(chatId),state.strategy]);
   }
@@ -70,8 +73,8 @@ async function initSettings() {
 async function saveSettings() {
   if (!pool) return;
   await pool.query(
-    "INSERT INTO bot_settings (id,strategy,price_alert,alert_active,updated_at) VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (id) DO UPDATE SET strategy=EXCLUDED.strategy, price_alert=EXCLUDED.price_alert, alert_active=EXCLUDED.alert_active, updated_at=NOW()",
-    [String(chatId),state.strategy,state.alert ? JSON.stringify(state.alert) : null,state.alertActive]
+    "INSERT INTO bot_settings (id,strategy,price_alert,alert_active,dashboard_message_id,updated_at) VALUES ($1,$2,$3,$4,$5,NOW()) ON CONFLICT (id) DO UPDATE SET strategy=EXCLUDED.strategy, price_alert=EXCLUDED.price_alert, alert_active=EXCLUDED.alert_active, dashboard_message_id=COALESCE(EXCLUDED.dashboard_message_id,bot_settings.dashboard_message_id), updated_at=NOW()",
+    [String(chatId),state.strategy,state.alert ? JSON.stringify(state.alert) : null,state.alertActive,state.dashboardMessageId]
   );
 }
 function moneyPrice(n) { return "$" + Number(n).toPrecision(8); }
@@ -335,7 +338,8 @@ async function dashboard() {
     "📡 STATUS",
     state.running ? "🟢 Monitoring enabled" : "⚫ Monitoring stopped",
     "🎯 Strategy preset: " + p.label,
-    "📏 Reference size: " + p.size + " | " + p.interval,
+    "💰 Required strategy funding: " + p.requiredSol + " SOL",
+    "⏱ Reference interval: " + p.interval,
     "⏱ Uptime: " + uptime(),
     "━━━━━━━━━━━━━━━━━━",
     "📊 SESSION STATS",
@@ -351,34 +355,108 @@ async function dashboard() {
     signer ? (state.tradingHalted ? "🛑 Trading HALTED" : "Trading: manual only; every swap requires confirmation") : "Trading disabled until SOLANA_PRIVATE_KEY is securely configured."
   ].join("\n");
 }
+async function rememberDashboardMessage(message) {
+  if (!message?.message_id) return;
+  state.dashboardMessageId = message.message_id;
+  try { await saveSettings(); } catch(e) { console.error("Could not persist dashboard message ID:",e.message); }
+}
+async function editPanel(chat, messageId, text, replyMarkup) {
+  if (!messageId) {
+    const sent = await bot.sendMessage(chat,text,{reply_markup:replyMarkup});
+    await rememberDashboardMessage(sent);
+    return sent;
+  }
+  try {
+    return await bot.editMessageText(text,{chat_id:chat,message_id:messageId,reply_markup:replyMarkup});
+  } catch(e) {
+    if (String(e.message).includes("message is not modified")) return;
+    if (/message to edit not found|message_id_invalid|message can't be edited/i.test(String(e.message))) {
+      state.dashboardMessageId = null;
+      const sent = await bot.sendMessage(chat,text,{reply_markup:replyMarkup});
+      await rememberDashboardMessage(sent);
+      return sent;
+    }
+    throw e;
+  }
+}
 async function show(chat, messageId) {
   const text = await dashboard();
-  if (messageId) {
-    try {
-      return await bot.editMessageText(text,{chat_id:chat,message_id:messageId,...keyboard()});
-    } catch(e) {
-      if (!String(e.message).includes("message is not modified")) throw e;
-      return;
-    }
-  }
-  return bot.sendMessage(chat,text,keyboard());
+  const id = messageId || state.dashboardMessageId;
+  const sent = await editPanel(chat,id,text,keyboard().reply_markup);
+  if (sent?.message_id) await rememberDashboardMessage(sent);
+  return sent;
 }
 async function reply(chat, text, options) { return bot.sendMessage(chat,text,options || {}); }
 async function stats(chat) {
   return reply(chat,"📊 SESSION STATS\nDashboard refreshes: "+state.cycles+"\nData errors: "+state.errors+"\nMonitoring uptime: "+uptime()+"\nLast update: "+(state.lastUpdated ? state.lastUpdated.toISOString() : "Never")+"\nNo trading volume or PnL is reported because this bot does not execute trades.");
 }
-async function strategyMenu(chat) {
-  return reply(chat,"🎯 SELECT STRATEGY\n\n🔥 Aggressive — 0.30 SOL, 5–20s\n⚡ Normal — 0.17 SOL, 8–45s\n👻 Stealth — 0.09 SOL, 30–120s\n\nThese are display-only reference presets.",{reply_markup:{inline_keyboard:[
-    [{text:"🔥 Aggressive",callback_data:"set:aggressive"}],
-    [{text:"⚡ Normal",callback_data:"set:normal"}],
-    [{text:"👻 Stealth",callback_data:"set:stealth"}]
-  ]}});
+
+function walletEncryptionKey() {
+  const raw = String(process.env.WALLET_ENCRYPTION_KEY || "").trim();
+  if (!raw) throw new Error("WALLET_ENCRYPTION_KEY is not configured in Railway.");
+  const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw,"hex") : Buffer.from(raw,"base64");
+  if (key.length !== 32) throw new Error("WALLET_ENCRYPTION_KEY must be 32 bytes (64 hex characters or base64).");
+  return key;
+}
+function encryptWalletSecret(secret) {
+  const crypto = require("crypto");
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm",walletEncryptionKey(),iv);
+  const encrypted = Buffer.concat([cipher.update(secret,"utf8"),cipher.final()]);
+  return [iv.toString("base64"),cipher.getAuthTag().toString("base64"),encrypted.toString("base64")].join(".");
+}
+function decryptWalletSecret(payload) {
+  const crypto = require("crypto");
+  const [ivB64,tagB64,dataB64] = String(payload).split(".");
+  if (!ivB64 || !tagB64 || !dataB64) throw new Error("Stored wallet backup is malformed.");
+  const decipher = crypto.createDecipheriv("aes-256-gcm",walletEncryptionKey(),Buffer.from(ivB64,"base64"));
+  decipher.setAuthTag(Buffer.from(tagB64,"base64"));
+  return Buffer.concat([decipher.update(Buffer.from(dataB64,"base64")),decipher.final()]).toString("utf8");
+}
+async function generateWallet(msg) {
+  const chat = msg.chat.id;
+  if (!authorized(chat)) return;
+  if (msg.chat.type !== "private") return reply(chat,"For security, generate wallets only in a private chat with this bot.");
+  if (!pool) return reply(chat,"Wallet generation is disabled until DATABASE_URL is configured for encrypted backup storage.");
+  let key;
+  try { key = walletEncryptionKey(); } catch(e) { return reply(chat,e.message); }
+  const existing = await pool.query("SELECT public_key FROM bot_wallets WHERE id=$1",[String(chat)]);
+  if (existing.rowCount) return reply(chat,"A wallet is already saved for this account: "+existing.rows[0].public_key+"\nUse /wallet backup to reveal its private key again in this private chat. I will not overwrite an existing wallet.");
+  const kp = Keypair.generate();
+  const publicKey = kp.publicKey.toBase58();
+  const secret = bs58.encode(kp.secretKey);
+  const encrypted = encryptWalletSecret(secret);
+  await pool.query("INSERT INTO bot_wallets (id,public_key,encrypted_secret) VALUES ($1,$2,$3)",[String(chat),publicKey,encrypted]);
+  await reply(chat,"✅ NEW SOLANA WALLET CREATED\n\nPublic address:\n"+publicKey+"\n\nPrivate key (base58):\n"+secret+"\n\nIMPORTANT: Save this private key offline now. Anyone who has it can control the wallet. It is encrypted in the bot database, but you must keep your own backup. This generated wallet is separate from the currently configured trading signer; it will not be used for swaps automatically.");
+  // Best-effort remove the private key from Telegram chat history after a short window is not possible through the Bot API.
+}
+async function walletInfo(chat, backup=false, isPrivate=true) {
+  if (!isPrivate) return reply(chat,"Wallet details and private-key backup are available only in a private chat.");
+  if (!pool) return reply(chat,"Wallet backup storage is unavailable because DATABASE_URL is not configured.");
+  const result = await pool.query("SELECT public_key,encrypted_secret FROM bot_wallets WHERE id=$1",[String(chat)]);
+  if (!result.rowCount) return reply(chat,"No generated wallet is saved yet. Use /generatewallet to create one.");
+  const row = result.rows[0];
+  if (!backup) return reply(chat,"👛 SAVED GENERATED WALLET\nPublic address:\n"+row.public_key+"\n\nEncrypted private-key backup is stored in the bot database. Use /wallet backup only when you need to recover it in this private chat.");
+  const secret = decryptWalletSecret(row.encrypted_secret);
+  return reply(chat,"⚠️ PRIVATE KEY BACKUP — KEEP SECRET\n\nWallet:\n"+row.public_key+"\n\nBase58 private key:\n"+secret+"\n\nNever forward this message, share screenshots, or store it in cloud notes. Anyone with this key can transfer all assets.");
+}
+
+async function strategyMenu(chat, messageId) {
+  const p = profiles[state.strategy];
+  const text = "🎯 SELECT STRATEGY\n\nChoose a strategy below. The required SOL amount is the suggested funding reserve for that preset; selecting it does not deposit SOL or start trading.\n\n🔥 Aggressive — 5 SOL required\n⚡ Normal — 3.5 SOL required\n👻 Stealth — 2 SOL required\n\nCurrent: " + p.label + "\nRequired funding: " + p.requiredSol + " SOL\nReference interval: " + p.interval;
+  return editPanel(chat,messageId || state.dashboardMessageId,text,{inline_keyboard:[
+    [{text:"🔥 Aggressive · 5 SOL",callback_data:"set:aggressive"}],
+    [{text:"⚡ Normal · 3.5 SOL",callback_data:"set:normal"}],
+    [{text:"👻 Stealth · 2 SOL",callback_data:"set:stealth"}],
+    [{text:"⬅️ Back to Dashboard",callback_data:"back:dashboard"}]
+  ]});
 }
 async function handleCommand(msg, command) {
   if (!authorized(msg.chat.id)) return;
   const chat = msg.chat.id;
   try {
     if (command === "start" || command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
+    if (command === "generatewallet") return await generateWallet(msg);
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
     if (command === "halt") { state.tradingHalted=true; pendingOrders.clear(); return await reply(chat,"🛑 TRADING HALTED. Pending quotes cancelled. Use /resume after reviewing wallet and limits."); }
     if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. Every swap still requires a fresh quote and your explicit confirmation."); }
@@ -387,21 +465,25 @@ async function handleCommand(msg, command) {
       return await reply(chat,"⏹ Monitoring stopped. No trades were running.",keyboard());
     }
     if (command === "stats") return await stats(chat);
-    if (command === "strategy") return await strategyMenu(chat);
+    if (command === "strategy") return await strategyMenu(chat,state.dashboardMessageId);
     if (command === "schedule") return await reply(chat,"⚙️ UTC SCHEDULE\n\n"+scheduleText()+"\n\nThis schedule is informational; it does not start trading.");
-    if (command === "wallet" || command === "deposit") {
+    if (command === "wallet") {
+      const backup = String(msg.text || "").trim().split(/\s+/)[1] === "backup";
+      return await walletInfo(chat,backup,msg.chat.type === "private");
+    }
+    if (command === "deposit") {
       let funds = {sol:"Unavailable",token:"Unavailable"};
       try { funds = await balances(); } catch(e) { state.errors++; }
       return await reply(chat,(owner ? "👛 Public wallet:\n"+owner.toBase58() : "No public wallet configured.")+"\n\nSOL: "+funds.sol+"\nToken: "+funds.token+"\n\nDeposit instructions: verify this address in your own wallet before sending funds. The bot cannot move funds.");
     }
-    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/halt — emergency trading stop\n/resume — unlock trading\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\n/wallet — balances\nEvery swap requires your confirmation; no automated trading.");
+    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/strategy — open inline strategy selector\n/generatewallet — create a Solana wallet\n/wallet — show saved generated wallet\n/wallet backup — reveal saved key in private chat\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/halt — emergency trading stop\n/resume — unlock trading\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\n/wallet — balances\nEvery swap requires your confirmation; no automated trading.");
   } catch(e) {
     state.errors++;
     console.error("Command failed:",e.message);
     await reply(chat,"Sorry, that request failed. Check the Railway logs and try again.");
   }
 }
-for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","alerts","clearalert","help","halt","resume"]) {
+for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","alerts","clearalert","help","halt","resume","generatewallet"]) {
   bot.onText(new RegExp("^\\/" + command + "(?:@\\w+)?(?:\\s|$)"), msg => handleCommand(msg,command));
 }
 bot.onText(/^\/alert(?:@\w+)?(?:\s|$)/, msg => setPriceAlert(msg));
@@ -450,14 +532,18 @@ bot.on("callback_query", async q => {
     }
     if (action === "strategy") {
       await bot.answerCallbackQuery(q.id);
-      return await strategyMenu(chat);
+      return await strategyMenu(chat,q.message.message_id);
+    }
+    if (action === "back:dashboard") {
+      await bot.answerCallbackQuery(q.id);
+      return await show(chat,q.message.message_id);
     }
     if (action.startsWith("set:")) {
       const key = action.split(":")[1];
       if (!profiles[key]) throw new Error("Unknown strategy preset");
       state.strategy = key;
       await saveSettings();
-      await bot.answerCallbackQuery(q.id,{text:"Preset updated"});
+      await bot.answerCallbackQuery(q.id,{text:profiles[key].requiredSol+" SOL required"});
       return await show(chat,q.message.message_id);
     }
     if (action === "schedule") {
