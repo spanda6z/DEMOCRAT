@@ -1,7 +1,8 @@
 require("dotenv").config();
 const TelegramBot = require("node-telegram-bot-api");
 const { Connection, PublicKey, LAMPORTS_PER_SOL, VersionedTransaction, Keypair } = require("@solana/web3.js");
-const bs58 = require("bs58");
+const bs58Module = require("bs58");
+const bs58 = bs58Module.default || bs58Module;
 const { Pool } = require("pg");
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
