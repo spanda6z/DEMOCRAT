@@ -48,7 +48,7 @@ const profiles = {
   normal: { label: "⚡ Normal", size: "0.17 SOL", interval: "8–45s" },
   stealth: { label: "👻 Stealth", size: "0.09 SOL", interval: "30–120s" }
 };
-const state = { running:false, tradingHalted:false, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false };
+const state = { running:false, tradingHalted:true, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false };
 const pendingOrders = new Map();
 let marketCache = { at:0, pair:null };
 
@@ -257,10 +257,10 @@ async function prepareTrade(msg, side) {
     const id = require("crypto").randomUUID();
     const expiresAt = Date.now()+25000;
     pendingOrders.set(id,{id,side,order,amount,displayInput,displayOutput,inputDecimals,createdAt:Date.now(),expiresAt});
-    const outDecimals = side === "buy" ? 0 : 9;
-    const quotedOut = side === "buy"
-      ? (Number(order.outAmount) / Math.pow(10, outDecimals)).toLocaleString("en-US",{maximumFractionDigits:6})+" target-token base units (check final wallet balance)"
-      : humanAmount(order.outAmount,9)+" SOL";
+    const mintInfo = side === "buy" ? await connection.getParsedAccountInfo(tokenMint,"confirmed") : null;
+    const outputDecimals = side === "buy" ? mintInfo?.value?.data?.parsed?.info?.decimals : 9;
+    if (!Number.isInteger(outputDecimals)) throw new Error("Could not read target token decimals; no order was prepared.");
+    const quotedOut = humanAmount(order.outAmount,outputDecimals) + (side === "buy" ? " target tokens (estimated)" : " SOL");
     const msgText = "⚠️ REVIEW TRADE — NO FUNDS MOVED YET\n\nSide: "+side.toUpperCase()+"\nInput: "+displayInput+"\nQuoted output: "+quotedOut+"\nRouter: "+(order.router || "Jupiter")+
       "\nSlippage setting: "+maxSlippageBps+" bps ("+(maxSlippageBps/100)+"%)\nWallet: "+signer.publicKey.toBase58()+
       (side === "buy" ? "\nDaily buy cap: "+maxDailyBuySol+" SOL" : "\nPer-sell cap: "+maxSellPercent+"% of token holdings")+
@@ -492,6 +492,6 @@ process.on("SIGINT",() => shutdown("SIGINT"));
 setInterval(priceAlertCheck, 60000);
 initSettings().catch(e => console.error("Settings database unavailable; continuing with temporary settings:",e.message)).finally(() => {
   bot.startPolling();
-  console.log("Token OS dashboard online; monitoring starts only when Start is pressed.");
+  console.log("Token OS dashboard online; trading is halted by default and requires /resume plus per-swap confirmation.");
 });
 process.on("beforeExit", () => { if (pool) pool.end().catch(() => {}); });
