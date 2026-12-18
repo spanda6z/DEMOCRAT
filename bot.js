@@ -382,9 +382,6 @@ async function handleCommand(msg, command) {
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
     if (command === "halt") { state.tradingHalted=true; pendingOrders.clear(); return await reply(chat,"🛑 TRADING HALTED. Pending quotes cancelled. Use /resume after reviewing wallet and limits."); }
     if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. Every swap still requires a fresh quote and your explicit confirmation."); }
-    if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
-    if (command === "halt") { state.tradingHalted=true; pendingOrders.clear(); return await reply(chat,"🛑 TRADING HALTED. Pending quotes cancelled. No new swaps can be prepared until /resume."); }
-    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. Each swap still requires a fresh quote and your explicit confirmation."); }
     if (command === "stop") {
       state.running = false; state.started = 0;
       return await reply(chat,"⏹ Monitoring stopped. No trades were running.",keyboard());
