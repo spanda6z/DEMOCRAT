@@ -4,13 +4,23 @@ Telegram dashboard for monitoring a Solana token and one configured public walle
 
 ## Telegram features
 
-- Dashboard: token symbol, contract address, USD price, market cap/FDV, SOL balance, and token balance.
-- Commands: `/start`, `/menu`, `/dashboard`, `/refresh`, `/balance`, `/stats`, `/strategy`, `/wallet`, `/deposit`, `/schedule`, `/stop`, and `/help`.
-- Inline controls for monitoring state, strategy display, wallet information, schedule, and refresh.
-- Refresh edits the current dashboard message when possible instead of posting a new dashboard each time.
-- Market data is cached briefly to reduce repeated external requests.
+- Dashboard: token symbol, contract address, USD price, market cap/FDV, SOL balance, and SPL token balance.
+- Commands: `/start`, `/menu`, `/dashboard`, `/refresh`, `/balance`, `/stats`, `/strategy`, `/wallet`, `/deposit`, `/schedule`, `/alert`, `/alerts`, `/clearalert`, `/stop`, and `/help`.
+- Price alerts checked about once per minute; notifications are sent on threshold crossings rather than repeated every poll.
+- Strategy selection and price-alert settings are saved in the configured PostgreSQL database when `DATABASE_URL` is available.
+- Refresh edits the existing dashboard message when possible to reduce chat spam.
+- Market data is cached for 30 seconds.
 - Telegram access is restricted to the configured `TELEGRAM_CHAT_ID`.
-- UTC schedule shown: 08:00–12:00, 14:00–18:00, and 20:00–23:00.
+
+## Price alerts
+
+Set a USD price alert in Telegram:
+- `/alert above 0.00001`
+- `/alert below 0.00001`
+- `/alerts` to view the current alert.
+- `/clearalert` to remove it.
+
+An alert fires when the price crosses the selected threshold, then rearms after price moves back to the other side. Alerts are informational only.
 
 ## Display-only strategy presets
 
@@ -20,21 +30,9 @@ Telegram dashboard for monitoring a Solana token and one configured public walle
 
 These values are reference settings only. Start/Stop toggles the dashboard's monitoring indicator; it does not start or stop trading.
 
-## Run the Telegram bot
+## Environment
 
-1. Use Node.js 18 or newer.
-2. Run `npm install`.
-3. Set the environment variables from `.env.example`.
-4. Set `TELEGRAM_BOT_TOKEN` and your numeric `TELEGRAM_CHAT_ID`.
-5. Optionally set `SOLANA_PUBLIC_KEY` and `SOLANA_RPC_URL`.
-6. Run `npm start`.
-7. Open the bot in Telegram and send `/start`.
-
-Token price and market-cap data come from DexScreener. SOL and SPL token balances are read from the configured Solana RPC endpoint.
-
-## Python quote CLI
-
-The existing `main.py` provides Jupiter quote inspection. It does not sign or broadcast transactions. Install Python dependencies with `pip install -r requirements.txt` and run `python main.py --help`.
+Set the variables from `.env.example` in Railway. `DATABASE_URL` enables persistent strategy and alert settings. The bot can start without it, but settings then remain temporary and reset when the process restarts.
 
 ## Safety and scope
 
