@@ -380,6 +380,9 @@ async function handleCommand(msg, command) {
   try {
     if (command === "start" || command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
+    if (command === "halt") { state.tradingHalted=true; pendingOrders.clear(); return await reply(chat,"🛑 TRADING HALTED. Pending quotes cancelled. Use /resume after reviewing wallet and limits."); }
+    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. Every swap still requires a fresh quote and your explicit confirmation."); }
+    if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
     if (command === "halt") { state.tradingHalted=true; pendingOrders.clear(); return await reply(chat,"🛑 TRADING HALTED. Pending quotes cancelled. No new swaps can be prepared until /resume."); }
     if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. Each swap still requires a fresh quote and your explicit confirmation."); }
     if (command === "stop") {
@@ -394,7 +397,7 @@ async function handleCommand(msg, command) {
       try { funds = await balances(); } catch(e) { state.errors++; }
       return await reply(chat,(owner ? "👛 Public wallet:\n"+owner.toBase58() : "No public wallet configured.")+"\n\nSOL: "+funds.sol+"\nToken: "+funds.token+"\n\nDeposit instructions: verify this address in your own wallet before sending funds. The bot cannot move funds.");
     }
-    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/menu — main menu\n/dashboard — dashboard\n/refresh — refresh data\n/stats — session stats\n/strategy — choose display preset\n/wallet — wallet balances\n/deposit — show public address\n/schedule — UTC schedule\n/stop — stop monitoring\n\nMonitoring only; no trades or transfers.");
+    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/halt — emergency trading stop\n/resume — unlock trading\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\n/wallet — balances\nEvery swap requires your confirmation; no automated trading.");
   } catch(e) {
     state.errors++;
     console.error("Command failed:",e.message);
@@ -405,6 +408,8 @@ for (const command of ["start","menu","dashboard","refresh","balance","stop","st
   bot.onText(new RegExp("^\\/" + command + "(?:@\\w+)?(?:\\s|$)"), msg => handleCommand(msg,command));
 }
 bot.onText(/^\/alert(?:@\w+)?(?:\s|$)/, msg => setPriceAlert(msg));
+bot.onText(/^\/buy(?:@\w+)?(?:\s|$)/, msg => prepareTrade(msg,"buy"));
+bot.onText(/^\/sell(?:@\w+)?(?:\s|$)/, msg => prepareTrade(msg,"sell"));
 bot.on("callback_query", async q => {
   const chat = q.message?.chat?.id;
   if (!authorized(chat)) return bot.answerCallbackQuery(q.id,{text:"Unauthorized"});
