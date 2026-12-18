@@ -147,7 +147,7 @@ async function market() {
   } finally { clearTimeout(timeout); }
 }
 async function balances() {
-  if (!owner) return { sol:"Not configured", token:"Not configured" };
+  if (!owner) return { sol:"Not configured", token:"Not configured", solAmount:null, tokenAmount:null };
   const [lamports, accounts] = await Promise.all([
     connection.getBalance(owner, "confirmed"),
     connection.getParsedTokenAccountsByOwner(owner, { mint:tokenMint }, "confirmed")
@@ -158,10 +158,13 @@ async function balances() {
     raw += BigInt(amount.amount);
     decimals = amount.decimals;
   }
+  const solAmount = lamports / LAMPORTS_PER_SOL;
   const tokenAmount = Number(raw) / Math.pow(10, decimals);
   return {
-    sol:(lamports / LAMPORTS_PER_SOL).toFixed(4) + " SOL",
-    token:tokenAmount.toLocaleString("en-US",{maximumFractionDigits:6})
+    sol:(solAmount).toFixed(4) + " SOL",
+    token:tokenAmount.toLocaleString("en-US",{maximumFractionDigits:6}),
+    solAmount,
+    tokenAmount
   };
 }
 function uptime() {
@@ -406,6 +409,29 @@ async function show(chat, messageId) {
   if (sent?.message_id) await rememberDashboardMessage(sent);
   return sent;
 }
+async function startMonitoring(chat, messageId) {
+  try {
+    if (!owner) throw new Error("SOLANA_PUBLIC_KEY is not configured, so the wallet balance cannot be checked.");
+    const funds = await balances();
+    if (!Number.isFinite(funds.solAmount) || !Number.isFinite(funds.tokenAmount)) {
+      throw new Error("The wallet balance could not be verified. Monitoring remains stopped.");
+    }
+    if (funds.solAmount <= 0 && funds.tokenAmount <= 0) {
+      throw new Error("The configured wallet has 0 SOL and 0 target tokens. Fund it before starting.");
+    }
+    state.running = true;
+    if (!state.started) state.started = Date.now();
+    await show(chat,messageId);
+    return true;
+  } catch (e) {
+    state.running = false;
+    state.started = 0;
+    state.errors++;
+    console.error("Start blocked:",e.message);
+    await reply(chat,"⛔ Start blocked: "+e.message+"\nMonitoring remains stopped.");
+    return false;
+  }
+}
 async function reply(chat, text, options) { return bot.sendMessage(chat,text,options || {}); }
 async function stats(chat) {
   return reply(chat,"📊 SESSION STATS\nDashboard refreshes: "+state.cycles+"\nData errors: "+state.errors+"\nMonitoring uptime: "+uptime()+"\nLast update: "+(state.lastUpdated ? state.lastUpdated.toISOString() : "Never")+"\nNo trading volume or PnL is reported because this bot does not execute trades.");
@@ -475,7 +501,8 @@ async function handleCommand(msg, command) {
   if (!authorized(msg.chat.id)) return;
   const chat = msg.chat.id;
   try {
-    if (command === "start" || command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
+    if (command === "start") return await startMonitoring(chat);
+    if (command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
     if (command === "generatewallet") return await generateWallet(msg);
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
     if (command === "halt") { const interrupted = emergencyStop(); return await reply(chat,"🛑 EMERGENCY STOP ACTIVE. Pending quotes cancelled and "+interrupted+" in-flight execution request(s) aborted. Already-submitted blockchain transactions cannot be reversed; check Solscan for any request that was already sent."); }
@@ -531,10 +558,9 @@ bot.on("callback_query", async q => {
       return await executePendingTrade(chat,id);
     }
     if (action === "start") {
-      state.running = true;
-      if (!state.started) state.started = Date.now();
-      await bot.answerCallbackQuery(q.id,{text:"Monitoring enabled"});
-      return await show(chat,q.message.message_id);
+      const started = await startMonitoring(chat,q.message.message_id);
+      await bot.answerCallbackQuery(q.id,{text:started ? "Monitoring enabled" : "Start blocked: check wallet balance"});
+      return;
     }
     if (action === "stop") {
       state.running = false; state.started = 0;
