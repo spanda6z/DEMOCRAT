@@ -6,10 +6,10 @@ const { Pool } = require("pg");
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const chatIds = [...new Set(String(process.env.TELEGRAM_CHAT_ID || "").split(",").map(id => id.trim()).filter(Boolean))];
-const primaryChatId = chatIds[0];
+const primaryChatId = chatIds[0] || "global";
 const mint = (process.env.TOKEN_MINT || "3Xev8Kqzs32LjETGMXBjRQUnJgChXvA5fzbvApSzpump").trim();
-if (!token || chatIds.length === 0) throw new Error("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Railway variables.");
-if (chatIds.some(id => !/^\d+$/.test(id))) throw new Error("TELEGRAM_CHAT_ID must contain numeric chat IDs separated by commas.");
+if (!token) throw new Error("Set TELEGRAM_BOT_TOKEN in Railway variables.");
+if (chatIds.some(id => !/^\d+$/.test(id))) throw new Error("If TELEGRAM_CHAT_ID is set, it must contain numeric chat IDs separated by commas.");
 const tokenMint = new PublicKey(mint);
 const ownerAddress = (process.env.SOLANA_PUBLIC_KEY || "").trim();
 const owner = ownerAddress ? new PublicKey(ownerAddress) : null;
@@ -98,7 +98,7 @@ async function priceAlertCheck() {
     if (hit && !state.alertActive) {
       state.alertActive = true;
       await saveSettings();
-      await bot.sendMessage(primaryChatId,"🔔 PRICE ALERT TRIGGERED\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\nCurrent price: "+moneyPrice(price)+"\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
+      if (primaryChatId !== "global") await bot.sendMessage(primaryChatId,"🔔 PRICE ALERT TRIGGERED\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\nCurrent price: "+moneyPrice(price)+"\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
     } else if (!hit && state.alertActive) {
       state.alertActive = false;
       await saveSettings();
@@ -415,14 +415,7 @@ async function show(chat, messageId) {
 async function startMonitoring(chat, messageId) {
   try {
     if (!state.strategyConfigured) throw new Error("Choose and save a strategy first. Tap Strategy, select Aggressive, Normal or Stealth, then tap Start again.");
-    if (!owner) throw new Error("SOLANA_PUBLIC_KEY is not configured, so the wallet balance cannot be checked.");
-    const funds = await balances();
-    if (!Number.isFinite(funds.solAmount) || !Number.isFinite(funds.tokenAmount)) {
-      throw new Error("The wallet balance could not be verified. Monitoring remains stopped.");
-    }
-    if (funds.solAmount < profiles[state.strategy].requiredSol) {
-      throw new Error("Selected strategy requires at least " + profiles[state.strategy].requiredSol + " SOL in the configured wallet. Detected: " + funds.solAmount.toFixed(4) + " SOL. Fund the wallet and try Start again.");
-    }
+    // Monitoring is informational and does not spend SOL; wallet funding must not block Start.
     state.running = true;
     if (!state.started) state.started = Date.now();
     await show(chat,messageId);
