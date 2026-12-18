@@ -50,9 +50,16 @@ const profiles = {
 };
 const state = { running:false, tradingHalted:true, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
 const pendingOrders = new Map();
+const activeExecutions = new Map();
 let marketCache = { at:0, pair:null };
 
 function authorized(id) { return String(id) === String(chatId); }
+function emergencyStop() {
+  state.tradingHalted = true;
+  pendingOrders.clear();
+  for (const controller of activeExecutions.values()) controller.abort();
+  return activeExecutions.size;
+}
 async function initSettings() {
   if (!pool) { console.warn("DATABASE_URL not set; settings and alerts will be temporary."); return; }
   await pool.query("CREATE TABLE IF NOT EXISTS bot_trade_limits (id TEXT PRIMARY KEY, day DATE NOT NULL, spent_lamports BIGINT NOT NULL DEFAULT 0)");
@@ -290,18 +297,24 @@ async function executePendingTrade(chat,id) {
     return reply(chat,"Trading is halted or wallet configuration is invalid. Nothing was sent.");
   }
   pendingOrders.delete(id);
+  const controller = new AbortController();
+  activeExecutions.set(id,controller);
   try {
-    if (pending.side === "buy") {
-      await reserveDailyBuy(pending.amount);
-    }
+    if (pending.side === "buy") await reserveDailyBuy(pending.amount);
+    if (state.tradingHalted || controller.signal.aborted) throw new Error("Emergency stop is active. No transaction was submitted.");
     const tx = VersionedTransaction.deserialize(Buffer.from(pending.order.transaction,"base64"));
     tx.sign([signer]);
     const signedTransaction = Buffer.from(tx.serialize()).toString("base64");
-    const response = await fetch(jupiterBase+"/execute",{
-      method:"POST",headers:jupiterHeaders(true),
-      body:JSON.stringify({signedTransaction,requestId:pending.order.requestId}),
-      signal:AbortSignal.timeout(45000)
-    });
+    if (state.tradingHalted || controller.signal.aborted) throw new Error("Emergency stop is active. No transaction was submitted.");
+    const timeout = setTimeout(() => controller.abort(),45000);
+    let response;
+    try {
+      response = await fetch(jupiterBase+"/execute",{
+        method:"POST",headers:jupiterHeaders(true),
+        body:JSON.stringify({signedTransaction,requestId:pending.order.requestId}),
+        signal:controller.signal
+      });
+    } finally { clearTimeout(timeout); }
     const result = await response.json().catch(()=>({}));
     if (!response.ok || result.status !== "Success") {
       throw new Error(result.error || result.errorMessage || "Jupiter execution failed: "+(result.code ?? response.status));
@@ -311,7 +324,10 @@ async function executePendingTrade(chat,id) {
   } catch(e) {
     state.errors++;
     console.error("Trade execution failed:",e.message);
-    await reply(chat,"❌ Swap failed or was not confirmed: "+e.message+"\nCheck the wallet and Solscan before retrying. A reserved daily buy allowance may remain consumed for safety.");
+    const stopped = state.tradingHalted || controller.signal.aborted;
+    await reply(chat,(stopped ? "🛑 Execution interrupted by emergency stop. " : "❌ Swap failed or was not confirmed: ")+e.message+"\nCheck the wallet and Solscan before retrying. If the request reached Jupiter before cancellation, verify Solscan before retrying. A reserved daily buy allowance may remain consumed for safety.");
+  } finally {
+    activeExecutions.delete(id);
   }
 }
 
@@ -462,8 +478,8 @@ async function handleCommand(msg, command) {
     if (command === "start" || command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
     if (command === "generatewallet") return await generateWallet(msg);
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
-    if (command === "halt") { state.tradingHalted=true; pendingOrders.clear(); return await reply(chat,"🛑 TRADING HALTED. Pending quotes cancelled. Use /resume after reviewing wallet and limits."); }
-    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. Every swap still requires a fresh quote and your explicit confirmation."); }
+    if (command === "halt") { const interrupted = emergencyStop(); return await reply(chat,"🛑 EMERGENCY STOP ACTIVE. Pending quotes cancelled and "+interrupted+" in-flight execution request(s) aborted. Already-submitted blockchain transactions cannot be reversed; check Solscan for any request that was already sent."); }
+    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Trading unlocked. The current bot still supports manually confirmed swaps only; Start does not initiate an automatic strategy engine."); }
     if (command === "stop") {
       state.running = false; state.started = 0;
       return await reply(chat,"⏹ Monitoring stopped. No trades were running.",keyboard());
@@ -499,10 +515,9 @@ bot.on("callback_query", async q => {
   const action = q.data || "";
   try {
     if (action === "halt") {
-      state.tradingHalted = true;
-      pendingOrders.clear();
-      await bot.answerCallbackQuery(q.id,{text:"Trading halted"});
-      return await reply(chat,"🛑 Trading halted. Pending quotes cancelled. Use /resume to unlock.");
+      const interrupted = emergencyStop();
+      await bot.answerCallbackQuery(q.id,{text:"Emergency stop active"});
+      return await reply(chat,"🛑 EMERGENCY STOP ACTIVE. Pending quotes cancelled and "+interrupted+" in-flight execution request(s) aborted. Already-submitted blockchain transactions cannot be reversed; check Solscan for any request that was already sent.");
     }
     if (action.startsWith("trade:cancel:")) {
       const id = action.split(":")[2];
@@ -579,6 +594,6 @@ process.on("SIGINT",() => shutdown("SIGINT"));
 setInterval(priceAlertCheck, 60000);
 initSettings().catch(e => console.error("Settings database unavailable; continuing with temporary settings:",e.message)).finally(() => {
   bot.startPolling();
-  console.log("Token OS dashboard online; trading is halted by default and requires /resume plus per-swap confirmation.");
+  console.log("Token OS dashboard online; trading is halted by default. Emergency Stop cancels pending quotes and aborts active Jupiter execution requests where possible.");
 });
 process.on("beforeExit", () => { if (pool) pool.end().catch(() => {}); });
