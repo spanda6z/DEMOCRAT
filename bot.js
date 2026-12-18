@@ -140,10 +140,8 @@ bot.on("callback_query", async q => {
     bot.sendMessage(chat,"Error: "+e.message);
   }
 });
-setInterval(async () => {
-  if (!state.running || !activeWindow()) return;
-  try { await send(chatId); } catch (e) { state.errors++; console.error("Scheduled dashboard refresh failed:", e.message); }
-}, 5 * 60 * 1000);
+// Automatic Telegram message broadcasts are disabled to prevent chat spam.
+// Use the Refresh Dashboard button when you want an update.
 
 bot.on("polling_error", e => console.error("Telegram polling error:",e.message));
 console.log("Token OS dashboard online; monitoring starts only when Start is pressed.");
