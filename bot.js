@@ -5,10 +5,11 @@ const bs58 = require("bs58");
 const { Pool } = require("pg");
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
-const chatId = process.env.TELEGRAM_CHAT_ID;
+const chatIds = [...new Set(String(process.env.TELEGRAM_CHAT_ID || "").split(",").map(id => id.trim()).filter(Boolean))];
+const primaryChatId = chatIds[0];
 const mint = (process.env.TOKEN_MINT || "3Xev8Kqzs32LjETGMXBjRQUnJgChXvA5fzbvApSzpump").trim();
-if (!token || !chatId) throw new Error("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Railway variables.");
-if (!/^\d+$/.test(String(chatId))) throw new Error("TELEGRAM_CHAT_ID must be the numeric chat ID.");
+if (!token || chatIds.length === 0) throw new Error("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Railway variables.");
+if (chatIds.some(id => !/^\d+$/.test(id))) throw new Error("TELEGRAM_CHAT_ID must contain numeric chat IDs separated by commas.");
 const tokenMint = new PublicKey(mint);
 const ownerAddress = (process.env.SOLANA_PUBLIC_KEY || "").trim();
 const owner = ownerAddress ? new PublicKey(ownerAddress) : null;
@@ -53,7 +54,7 @@ const pendingOrders = new Map();
 const activeExecutions = new Map();
 let marketCache = { at:0, pair:null };
 
-function authorized(id) { return String(id) === String(chatId); }
+function authorized(id) { return chatIds.includes(String(id)); }
 function emergencyStop() {
   state.tradingHalted = true;
   pendingOrders.clear();
@@ -67,7 +68,7 @@ async function initSettings() {
   await pool.query("ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS dashboard_message_id BIGINT");
   await pool.query("ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS strategy_configured BOOLEAN NOT NULL DEFAULT FALSE");
   await pool.query("CREATE TABLE IF NOT EXISTS bot_wallets (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, encrypted_secret TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
-  const result = await pool.query("SELECT strategy, strategy_configured, price_alert, alert_active, dashboard_message_id FROM bot_settings WHERE id=$1", [String(chatId)]);
+  const result = await pool.query("SELECT strategy, strategy_configured, price_alert, alert_active, dashboard_message_id FROM bot_settings WHERE id=$1", [String(primaryChatId)]);
   if (result.rowCount) {
     const row = result.rows[0];
     if (profiles[row.strategy]) state.strategy = row.strategy;
@@ -76,14 +77,14 @@ async function initSettings() {
     state.alertActive = row.alert_active;
     state.dashboardMessageId = row.dashboard_message_id ? Number(row.dashboard_message_id) : null;
   } else {
-    await pool.query("INSERT INTO bot_settings (id,strategy) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING", [String(chatId),state.strategy]);
+    await pool.query("INSERT INTO bot_settings (id,strategy) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING", [String(primaryChatId),state.strategy]);
   }
 }
 async function saveSettings() {
   if (!pool) return;
   await pool.query(
     "INSERT INTO bot_settings (id,strategy,strategy_configured,price_alert,alert_active,dashboard_message_id,updated_at) VALUES ($1,$2,$3,$4,$5,$6,NOW()) ON CONFLICT (id) DO UPDATE SET strategy=EXCLUDED.strategy, strategy_configured=EXCLUDED.strategy_configured, price_alert=EXCLUDED.price_alert, alert_active=EXCLUDED.alert_active, dashboard_message_id=COALESCE(EXCLUDED.dashboard_message_id,bot_settings.dashboard_message_id), updated_at=NOW()",
-    [String(chatId),state.strategy,state.strategyConfigured,state.alert ? JSON.stringify(state.alert) : null,state.alertActive,state.dashboardMessageId]
+    [String(primaryChatId),state.strategy,state.strategyConfigured,state.alert ? JSON.stringify(state.alert) : null,state.alertActive,state.dashboardMessageId]
   );
 }
 function moneyPrice(n) { return "$" + Number(n).toPrecision(8); }
@@ -97,7 +98,7 @@ async function priceAlertCheck() {
     if (hit && !state.alertActive) {
       state.alertActive = true;
       await saveSettings();
-      await bot.sendMessage(chatId,"🔔 PRICE ALERT TRIGGERED\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\nCurrent price: "+moneyPrice(price)+"\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
+      await bot.sendMessage(primaryChatId,"🔔 PRICE ALERT TRIGGERED\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\nCurrent price: "+moneyPrice(price)+"\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
     } else if (!hit && state.alertActive) {
       state.alertActive = false;
       await saveSettings();
@@ -205,7 +206,7 @@ function parseDecimalUnits(value, decimals) {
 }
 async function dailyBuySpent() {
   if (!pool) throw new Error("Trading requires DATABASE_URL so daily limits persist safely.");
-  const result = await pool.query("SELECT spent_lamports FROM bot_trade_limits WHERE id=$1 AND day=CURRENT_DATE",[String(chatId)]);
+  const result = await pool.query("SELECT spent_lamports FROM bot_trade_limits WHERE id=$1 AND day=CURRENT_DATE",[String(primaryChatId)]);
   return result.rowCount ? BigInt(result.rows[0].spent_lamports) : 0n;
 }
 async function reserveDailyBuy(lamports) {
@@ -213,7 +214,7 @@ async function reserveDailyBuy(lamports) {
   const cap = BigInt(Math.floor(maxDailyBuySol * LAMPORTS_PER_SOL));
   const result = await pool.query(
     "INSERT INTO bot_trade_limits (id,day,spent_lamports) VALUES ($1,CURRENT_DATE,$2) ON CONFLICT (id) DO UPDATE SET day=CURRENT_DATE, spent_lamports=CASE WHEN bot_trade_limits.day=CURRENT_DATE THEN bot_trade_limits.spent_lamports + EXCLUDED.spent_lamports ELSE EXCLUDED.spent_lamports END WHERE (CASE WHEN bot_trade_limits.day=CURRENT_DATE THEN bot_trade_limits.spent_lamports ELSE 0 END) + EXCLUDED.spent_lamports <= $3 RETURNING spent_lamports",
-    [String(chatId),lamports.toString(),cap.toString()]
+    [String(primaryChatId),lamports.toString(),cap.toString()]
   );
   if (!result.rowCount) throw new Error("Daily buy limit reached. No transaction was sent.");
 }
