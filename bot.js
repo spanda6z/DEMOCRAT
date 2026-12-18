@@ -1,6 +1,7 @@
 require("dotenv").config();
 const TelegramBot = require("node-telegram-bot-api");
 const { Connection, PublicKey, LAMPORTS_PER_SOL } = require("@solana/web3.js");
+const { Pool } = require("pg");
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const chatId = process.env.TELEGRAM_CHAT_ID;
@@ -11,7 +12,8 @@ const tokenMint = new PublicKey(mint);
 const ownerAddress = (process.env.SOLANA_PUBLIC_KEY || "").trim();
 const owner = ownerAddress ? new PublicKey(ownerAddress) : null;
 
-const bot = new TelegramBot(token, { polling: { autoStart: true, params: { timeout: 30 } } });
+const bot = new TelegramBot(token, { polling: false });
+const pool = process.env.DATABASE_URL ? new Pool({ connectionString:process.env.DATABASE_URL, max:3 }) : null;
 const connection = new Connection(process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com", "confirmed");
 const schedule = [[8,12],[14,18],[20,23]];
 const profiles = {
@@ -19,10 +21,61 @@ const profiles = {
   normal: { label: "⚡ Normal", size: "0.17 SOL", interval: "8–45s" },
   stealth: { label: "👻 Stealth", size: "0.09 SOL", interval: "30–120s" }
 };
-const state = { running:false, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null };
+const state = { running:false, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false };
 let marketCache = { at:0, pair:null };
 
 function authorized(id) { return String(id) === String(chatId); }
+async function initSettings() {
+  if (!pool) { console.warn("DATABASE_URL not set; settings and alerts will be temporary."); return; }
+  await pool.query("CREATE TABLE IF NOT EXISTS bot_settings (id TEXT PRIMARY KEY, strategy TEXT NOT NULL DEFAULT 'normal', price_alert JSONB, alert_active BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+  const result = await pool.query("SELECT strategy, price_alert, alert_active FROM bot_settings WHERE id=$1", [String(chatId)]);
+  if (result.rowCount) {
+    const row = result.rows[0];
+    if (profiles[row.strategy]) state.strategy = row.strategy;
+    state.alert = row.price_alert;
+    state.alertActive = row.alert_active;
+  } else {
+    await pool.query("INSERT INTO bot_settings (id,strategy) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING", [String(chatId),state.strategy]);
+  }
+}
+async function saveSettings() {
+  if (!pool) return;
+  await pool.query(
+    "INSERT INTO bot_settings (id,strategy,price_alert,alert_active,updated_at) VALUES ($1,$2,$3,$4,NOW()) ON CONFLICT (id) DO UPDATE SET strategy=EXCLUDED.strategy, price_alert=EXCLUDED.price_alert, alert_active=EXCLUDED.alert_active, updated_at=NOW()",
+    [String(chatId),state.strategy,state.alert ? JSON.stringify(state.alert) : null,state.alertActive]
+  );
+}
+function moneyPrice(n) { return "$" + Number(n).toPrecision(8); }
+async function priceAlertCheck() {
+  if (!state.alert) return;
+  try {
+    const pair = await market();
+    const price = Number(pair?.priceUsd);
+    if (!Number.isFinite(price) || price <= 0) return;
+    const hit = state.alert.direction === "above" ? price >= state.alert.price : price <= state.alert.price;
+    if (hit && !state.alertActive) {
+      state.alertActive = true;
+      await saveSettings();
+      await bot.sendMessage(chatId,"🔔 PRICE ALERT TRIGGERED\\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\\nCurrent price: "+moneyPrice(price)+"\\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
+    } else if (!hit && state.alertActive) {
+      state.alertActive = false;
+      await saveSettings();
+    }
+  } catch(e) { state.errors++; console.error("Price alert check failed:",e.message); }
+}
+async function setPriceAlert(msg) {
+  if (!authorized(msg.chat.id)) return;
+  const parts = String(msg.text || "").trim().split(/\\s+/);
+  const direction = (parts[1] || "").toLowerCase();
+  const price = Number(parts[2]);
+  if (!["above","below"].includes(direction) || !Number.isFinite(price) || price <= 0) {
+    return reply(msg.chat.id,"Usage: /alert above 0.00001\\nOr: /alert below 0.00001");
+  }
+  state.alert = { direction, price };
+  state.alertActive = false;
+  try { await saveSettings(); } catch(e) { state.errors++; console.error("Saving alert:",e.message); }
+  return reply(msg.chat.id,"🔔 Price alert saved: notify when price moves "+direction+" "+moneyPrice(price)+".\\nChecks run about once per minute. No trades are placed.");
+}
 function activeWindow() {
   const h = new Date().getUTCHours();
   return schedule.some(([a,b]) => h >= a && h < b);
@@ -111,6 +164,7 @@ async function dashboard() {
     "Now: " + (activeWindow() ? "Inside active window" : "Outside active window"),
     "",
     "Updated: " + state.lastUpdated.toISOString(),
+    "Price alert: " + (state.alert ? state.alert.direction+" "+moneyPrice(state.alert.price) : "Not set"),
     "Monitoring only — no trades or transfers are executed."
   ].join("\n");
 }
@@ -161,9 +215,10 @@ async function handleCommand(msg, command) {
     await reply(chat,"Sorry, that request failed. Check the Railway logs and try again.");
   }
 }
-for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","help"]) {
+for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","alerts","clearalert","help"]) {
   bot.onText(new RegExp("^\\/" + command + "(?:@\\w+)?(?:\\s|$)"), msg => handleCommand(msg,command));
 }
+bot.onText(/^\\/alert(?:@\\w+)?(?:\\s|$)/, msg => setPriceAlert(msg));
 bot.on("callback_query", async q => {
   const chat = q.message?.chat?.id;
   if (!authorized(chat)) return bot.answerCallbackQuery(q.id,{text:"Unauthorized"});
@@ -225,4 +280,9 @@ async function shutdown(signal) {
 }
 process.on("SIGTERM",() => shutdown("SIGTERM"));
 process.on("SIGINT",() => shutdown("SIGINT"));
-console.log("Token OS dashboard online; monitoring starts only when Start is pressed.");
+setInterval(priceAlertCheck, 60000);
+initSettings().catch(e => console.error("Settings database unavailable; continuing with temporary settings:",e.message)).finally(() => {
+  bot.startPolling();
+  console.log("Token OS dashboard online; monitoring starts only when Start is pressed.");
+});
+process.on("beforeExit", () => { if (pool) pool.end().catch(() => {}); });
