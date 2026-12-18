@@ -11,9 +11,9 @@ const bot = new TelegramBot(token, { polling: true });
 const connection = new Connection(process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com", "confirmed");
 const schedule = [[8,12],[14,18],[20,23]];
 const profiles = {
-  aggressive: { label: "🔥 Aggressive", size: "0.08 SOL", interval: "5–20s" },
-  normal: { label: "⚡ Normal", size: "0.05 SOL", interval: "8–45s" },
-  stealth: { label: "👻 Stealth", size: "0.02 SOL", interval: "30–120s" }
+  aggressive: { label: "🔥 Aggressive", size: "0.30 SOL", interval: "5–20s" },
+  normal: { label: "⚡ Normal", size: "0.17 SOL", interval: "8–45s" },
+  stealth: { label: "👻 Stealth", size: "0.09 SOL", interval: "30–120s" }
 };
 const state = { running:false, strategy:"normal", started:0, cycles:0, errors:0 };
 
@@ -113,7 +113,7 @@ bot.on("callback_query", async q => {
     }
     if (a === "strategy") {
       await bot.answerCallbackQuery(q.id);
-      return bot.sendMessage(chat,"🎯 SELECT STRATEGY\n\n🔥 Aggressive — 0.08 SOL, 5–20s\n⚡ Normal — 0.05 SOL, 8–45s\n👻 Stealth — 0.02 SOL, 30–120s\n\nChoose a preset:",{reply_markup:{inline_keyboard:[
+      return bot.sendMessage(chat,"🎯 SELECT STRATEGY\n\n🔥 Aggressive — 0.30 SOL, 5–20s\n⚡ Normal — 0.17 SOL, 8–45s\n👻 Stealth — 0.09 SOL, 30–120s\n\nChoose a preset:",{reply_markup:{inline_keyboard:[
         [{text:"🔥 Aggressive",callback_data:"set:aggressive"}],
         [{text:"⚡ Normal",callback_data:"set:normal"}],
         [{text:"👻 Stealth",callback_data:"set:stealth"}]
