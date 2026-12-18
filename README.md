@@ -10,7 +10,7 @@ The Node.js bot provides:
 - Strategy presets matching the screenshots: Aggressive (0.08 SOL / 5–20s), Normal (0.05 SOL / 8–45s), Stealth (0.02 SOL / 30–120s).
 - UTC schedule matching the screenshots: 08:00–12:00, 14:00–18:00, 20:00–23:00.
 - Chat-ID access restriction.
-- Five-minute-style manual refresh workflow; dashboard refreshes when requested.
+- Automatic dashboard refresh every five minutes while monitoring is running and the UTC schedule is active.
 
 Start and Stop control dashboard monitoring state only. Strategy amounts and intervals are retained as reference settings, not used to automatically place trades. Wallet functions display one configured public address and its SOL balance; this version does not generate batches of wallets, distribute SOL, or recycle funds.
 
