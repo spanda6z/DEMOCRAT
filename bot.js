@@ -92,7 +92,7 @@ async function dashboard() {
   ].join("\n");
 }
 async function send(chat) { return bot.sendMessage(chat, await dashboard(), keyboard()); }
-bot.onText(/\/(start|menu)/, async msg => {
+bot.onText(/\/(start|menu|dashboard)/, async msg => {
   if (String(msg.chat.id) !== String(chatId)) return;
   try { await send(msg.chat.id); } catch(e) { bot.sendMessage(msg.chat.id,"Dashboard error: "+e.message); }
 });
@@ -140,5 +140,5 @@ bot.on("callback_query", async q => {
     bot.sendMessage(chat,"Error: "+e.message);
   }
 });
-bot.on("polling_error", e => console.error("Telegram polling error:",e.message));
+setInterval(async () => {\n  if (!state.running || !activeWindow()) return;\n  try { await send(chatId); } catch (e) { state.errors++; console.error("Scheduled dashboard refresh failed:", e.message); }\n}, 5 * 60 * 1000);\n\nbot.on("polling_error", e => console.error("Telegram polling error:",e.message));
 console.log("Token OS dashboard online; monitoring starts only when Start is pressed.");
