@@ -251,6 +251,7 @@ bot.on("callback_query", async q => {
       const key = action.split(":")[1];
       if (!profiles[key]) throw new Error("Unknown strategy preset");
       state.strategy = key;
+      await saveSettings();
       await bot.answerCallbackQuery(q.id,{text:"Preset updated"});
       return await show(chat,q.message.message_id);
     }
