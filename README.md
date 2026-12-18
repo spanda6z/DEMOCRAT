@@ -1,38 +1,35 @@
-# DEMOCRAT — Solana Live Trading
+# DEMOCRAT — Solana Token OS
 
-A single-wallet, user-directed Solana trading starter for mainnet. This project is **live execution only**: it does not include paper trading, coordinated wallet rotation, wash trading, artificial volume generation, or market-cap targeting.
+Reconstruction of the Token OS Telegram dashboard shown in the supplied screenshots, alongside the existing Python Jupiter quote-inspection CLI.
 
-## Scope
+## Telegram dashboard
 
-- One explicitly configured wallet.
-- Jupiter quote/swap integration for user-requested trades.
-- Explicit BUY/SELL command with mint, input amount, and slippage cap.
-- Pre-trade balance/quote checks and a final confirmation prompt.
-- Transaction signature and confirmation reporting.
-- Private keys are read from environment variables and must never be committed.
+The Node.js bot provides:
+- Main menu with Start, Stop, Stats, Deposit, Strategy, Wallet, Schedule, Refresh Dashboard, and Price & Balance.
+- Token symbol, contract address, USD price, market cap/FDV, and SOL balance.
+- Strategy presets matching the screenshots: Aggressive (0.08 SOL / 5–20s), Normal (0.05 SOL / 8–45s), Stealth (0.02 SOL / 30–120s).
+- UTC schedule matching the screenshots: 08:00–12:00, 14:00–18:00, 20:00–23:00.
+- Chat-ID access restriction.
+- Five-minute-style manual refresh workflow; dashboard refreshes when requested.
 
-This repository is a starter scaffold, not a production-audited trading system. Review and test every change before funding a wallet. Never share your private key or seed phrase.
+Start and Stop control dashboard monitoring state only. Strategy amounts and intervals are retained as reference settings, not used to automatically place trades. Wallet functions display one configured public address and its SOL balance; this version does not generate batches of wallets, distribute SOL, or recycle funds.
 
-## Setup
+## Run the Telegram bot
 
-1. Use Python 3.11+.
-2. Install dependencies: `pip install -r requirements.txt`.
-3. Copy `.env.example` to `.env` and set your Solana RPC URL and wallet secret.
-4. Keep `.env` out of version control.
-5. Configure the target mint in `.env`; the supplied token address is prefilled as an example.
-6. Run `python main.py --help`.
+1. Install Node.js 18 or newer.
+2. Run `npm install`.
+3. Copy `.env.example` to `.env`.
+4. Set `TELEGRAM_BOT_TOKEN` and your numeric `TELEGRAM_CHAT_ID`.
+5. Optionally set `SOLANA_PUBLIC_KEY` and `SOLANA_RPC_URL`.
+6. Run `npm start`.
+7. Open the bot in Telegram and send `/start`.
 
-## Safety
+Token market data is retrieved from DexScreener. SOL balance is retrieved from the configured Solana RPC endpoint.
 
-- The bot never trades automatically on startup.
-- Every trade requires an explicit CLI command and interactive confirmation.
-- Slippage is capped by configuration.
-- Start with a dedicated wallet containing only funds you can afford to lose.
-- Mainnet transactions are irreversible. Network fees, MEV, price impact, token freezes, and liquidity changes can cause losses.
-- Verify the token mint independently before trading.
+## Python quote CLI
 
-## Token
+The existing `main.py` provides Jupiter buy/sell quote inspection. It does not sign or broadcast transactions. Install Python dependencies with `pip install -r requirements.txt` and run `python main.py --help`.
 
-Example mint: `3Xev8Kqzs32LjETGMXBjRQUnJgChXvA5fzbvApSzpump`
+## Safety and scope
 
-The mint is configuration only; no purchase or sale is initiated by this repository.
+This repository does not run coordinated wallet trading, wash trading, artificial volume generation, market-cap targeting, automated trade loops, or automated SOL transfers. Mainnet trading can result in irreversible loss. Never commit API tokens, private keys, or seed phrases. Keep your real `.env` file private.
