@@ -56,7 +56,7 @@ async function priceAlertCheck() {
     if (hit && !state.alertActive) {
       state.alertActive = true;
       await saveSettings();
-      await bot.sendMessage(chatId,"🔔 PRICE ALERT TRIGGERED\\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\\nCurrent price: "+moneyPrice(price)+"\\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
+      await bot.sendMessage(chatId,"🔔 PRICE ALERT TRIGGERED\n"+(pair?.baseToken?.symbol || "Token")+" is "+state.alert.direction+" "+moneyPrice(state.alert.price)+".\nCurrent price: "+moneyPrice(price)+"\nAlert remains set; it will notify again only after price moves back across the threshold and crosses it again.");
     } else if (!hit && state.alertActive) {
       state.alertActive = false;
       await saveSettings();
@@ -69,12 +69,12 @@ async function setPriceAlert(msg) {
   const direction = (parts[1] || "").toLowerCase();
   const price = Number(parts[2]);
   if (!["above","below"].includes(direction) || !Number.isFinite(price) || price <= 0) {
-    return reply(msg.chat.id,"Usage: /alert above 0.00001\\nOr: /alert below 0.00001");
+    return reply(msg.chat.id,"Usage: /alert above 0.00001\nOr: /alert below 0.00001");
   }
   state.alert = { direction, price };
   state.alertActive = false;
   try { await saveSettings(); } catch(e) { state.errors++; console.error("Saving alert:",e.message); }
-  return reply(msg.chat.id,"🔔 Price alert saved: notify when price moves "+direction+" "+moneyPrice(price)+".\\nChecks run about once per minute. No trades are placed.");
+  return reply(msg.chat.id,"🔔 Price alert saved: notify when price moves "+direction+" "+moneyPrice(price)+".\nChecks run about once per minute. No trades are placed.");
 }
 function activeWindow() {
   const h = new Date().getUTCHours();
