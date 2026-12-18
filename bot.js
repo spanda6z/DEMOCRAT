@@ -49,18 +49,11 @@ const profiles = {
   normal: { label: "⚡ Normal", requiredSol: 3.5, minBuySol: 0.15, maxBuySol: 0.30, interval: "8–45s", description: "Medium-sized randomized buys at a moderate pace." },
   stealth: { label: "👻 Stealth", requiredSol: 2, minBuySol: 0.08, maxBuySol: 0.15, interval: "30–120s", description: "Smaller randomized buys at a slower pace." }
 };
-const state = { running:false, tradingHalted:true, strategy:"normal", strategyConfigured:false, started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
+const state = { running:false, strategy:"normal", strategyConfigured:false, started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
 const pendingOrders = new Map();
-const activeExecutions = new Map();
 let marketCache = { at:0, pair:null };
 
 function authorized(id) { return chatIds.includes(String(id)); }
-function emergencyStop() {
-  state.tradingHalted = true;
-  pendingOrders.clear();
-  for (const controller of activeExecutions.values()) controller.abort();
-  return activeExecutions.size;
-}
 async function initSettings() {
   if (!pool) { console.warn("DATABASE_URL not set; settings and alerts will be temporary."); return; }
   await pool.query("CREATE TABLE IF NOT EXISTS bot_trade_limits (id TEXT PRIMARY KEY, day DATE NOT NULL, spent_lamports BIGINT NOT NULL DEFAULT 0)");
@@ -131,8 +124,7 @@ function keyboard() {
     [{text:"📊 Stats",callback_data:"stats"},{text:"🎯 Strategy",callback_data:"strategy"}],
     [{text:"👛 Wallet & Deposit",callback_data:"wallet"},{text:"⚙️ Schedule",callback_data:"schedule"}],
     [{text:"🔄 Refresh",callback_data:"refresh"},{text:"📈 Price & Balance",callback_data:"price"}],
-    [{text:"♻️ Recycle SOL",callback_data:"recycle"}],
-    [{text:"🛑 HALT TRADING",callback_data:"halt"}]
+    [{text:"♻️ Recycle SOL",callback_data:"recycle"}]
   ]}};
 }
 async function market() {
@@ -220,7 +212,6 @@ async function reserveDailyBuy(lamports) {
 }
 async function prepareTrade(msg, side) {
   if (!authorized(msg.chat.id)) return;
-  if (state.tradingHalted) return reply(msg.chat.id,"🛑 Trading is halted. Use /resume after reviewing your wallet and limits.");
   if (!signer) return reply(msg.chat.id,"Live trading is not configured. Add SOLANA_PRIVATE_KEY securely in Railway. Never send it in Telegram or chat.");
   if (!owner || !signer.publicKey.equals(owner)) return reply(msg.chat.id,"Trading wallet configuration mismatch. No transaction was created.");
   if (!pool) return reply(msg.chat.id,"Trading is disabled because DATABASE_URL is required for persistent daily spend limits.");
@@ -298,20 +289,17 @@ async function executePendingTrade(chat,id) {
     pendingOrders.delete(id);
     return reply(chat,"Quote expired. Nothing was signed or sent. Request a fresh quote.");
   }
-  if (state.tradingHalted || !signer || !owner || !signer.publicKey.equals(owner)) {
+  if (!signer || !owner || !signer.publicKey.equals(owner)) {
     pendingOrders.delete(id);
-    return reply(chat,"Trading is halted or wallet configuration is invalid. Nothing was sent.");
+    return reply(chat,"Wallet configuration is invalid. Nothing was sent.");
   }
   pendingOrders.delete(id);
   const controller = new AbortController();
-  activeExecutions.set(id,controller);
   try {
     if (pending.side === "buy") await reserveDailyBuy(pending.amount);
-    if (state.tradingHalted || controller.signal.aborted) throw new Error("Emergency stop is active. No transaction was submitted.");
     const tx = VersionedTransaction.deserialize(Buffer.from(pending.order.transaction,"base64"));
     tx.sign([signer]);
     const signedTransaction = Buffer.from(tx.serialize()).toString("base64");
-    if (state.tradingHalted || controller.signal.aborted) throw new Error("Emergency stop is active. No transaction was submitted.");
     const timeout = setTimeout(() => controller.abort(),45000);
     let response;
     try {
@@ -330,10 +318,7 @@ async function executePendingTrade(chat,id) {
   } catch(e) {
     state.errors++;
     console.error("Trade execution failed:",e.message);
-    const stopped = state.tradingHalted || controller.signal.aborted;
-    await reply(chat,(stopped ? "🛑 Execution interrupted by emergency stop. " : "❌ Swap failed or was not confirmed: ")+e.message+"\nCheck the wallet and Solscan before retrying. If the request reached Jupiter before cancellation, verify Solscan before retrying. A reserved daily buy allowance may remain consumed for safety.");
-  } finally {
-    activeExecutions.delete(id);
+    await reply(chat,"❌ Swap failed or was not confirmed: "+e.message+"\nCheck the wallet and Solscan before retrying. If the request reached Jupiter, verify Solscan before retrying. A reserved daily buy allowance may remain consumed for safety.");
   }
 }
 
@@ -375,7 +360,7 @@ async function dashboard() {
     "",
     "Updated: " + state.lastUpdated.toISOString(),
     "Price alert: " + (state.alert ? state.alert.direction+" "+moneyPrice(state.alert.price) : "Not set"),
-    signer ? (state.tradingHalted ? "🛑 Trading HALTED" : "Trading unlocked; automatic strategy engine is not configured") : "Trading disabled until SOLANA_PRIVATE_KEY is securely configured."
+    signer ? "Manual swaps enabled; every trade requires your confirmation." : "Trading disabled until SOLANA_PRIVATE_KEY is securely configured."
   ].join("\n");
 }
 async function rememberDashboardMessage(message) {
@@ -509,8 +494,6 @@ async function handleCommand(msg, command) {
     if (command === "menu" || command === "dashboard" || command === "refresh" || command === "balance") return await show(chat);
     if (command === "generatewallet") return await generateWallet(msg);
     if (command === "buy" || command === "sell") return await prepareTrade(msg,command);
-    if (command === "halt") { const interrupted = emergencyStop(); return await reply(chat,"🛑 EMERGENCY STOP ACTIVE. Pending quotes cancelled and "+interrupted+" in-flight execution request(s) aborted. Already-submitted blockchain transactions cannot be reversed; check Solscan for any request that was already sent."); }
-    if (command === "resume") { state.tradingHalted=false; return await reply(chat,"Manual trading unlocked. Strategy Start currently controls monitoring only; the automatic trading engine is not implemented."); }
     if (command === "stop") {
       state.running = false; state.started = 0;
       return await reply(chat,"⏹ Monitoring stopped. No trades were running.",keyboard());
@@ -527,14 +510,14 @@ async function handleCommand(msg, command) {
       try { funds = await balances(); } catch(e) { state.errors++; }
       return await reply(chat,(owner ? "👛 Public wallet:\n"+owner.toBase58() : "No public wallet configured.")+"\n\nSOL: "+funds.sol+"\nToken: "+funds.token+"\n\nDeposit instructions: verify this address in your own wallet before sending funds. The bot cannot move funds.");
     }
-    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/strategy — open inline strategy selector\n/generatewallet — create a Solana wallet\n/wallet — show saved generated wallet\n/wallet backup — reveal saved key in private chat\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/halt — emergency trading stop\n/resume — unlock trading\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\nEvery swap requires your confirmation; no automated trading.");
+    if (command === "help") return await reply(chat,"Commands:\n/start — dashboard\n/strategy — open inline strategy selector\n/generatewallet — create a Solana wallet\n/wallet — show saved generated wallet\n/wallet backup — reveal saved key in private chat\n/buy 0.01 — prepare SOL buy\n/sell 100 — prepare target-token sell\n/alert above 0.00001 — set price alert\n/alerts — view alerts\n/stop — stop monitoring\n/stats — stats\nEvery swap requires your confirmation; no automated trading.");
   } catch(e) {
     state.errors++;
     console.error("Command failed:",e.message);
     await reply(chat,"Sorry, that request failed. Check the Railway logs and try again.");
   }
 }
-for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","alerts","clearalert","help","halt","resume","generatewallet"]) {
+for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","alerts","clearalert","help","generatewallet"]) {
   bot.onText(new RegExp("^\\/" + command + "(?:@\\w+)?(?:\\s|$)"), msg => handleCommand(msg,command));
 }
 bot.onText(/^\/alert(?:@\w+)?(?:\s|$)/, msg => setPriceAlert(msg));
@@ -545,11 +528,6 @@ bot.on("callback_query", async q => {
   if (!authorized(chat)) return bot.answerCallbackQuery(q.id,{text:"Unauthorized"});
   const action = q.data || "";
   try {
-    if (action === "halt") {
-      const interrupted = emergencyStop();
-      await bot.answerCallbackQuery(q.id,{text:"Emergency stop active"});
-      return await reply(chat,"🛑 EMERGENCY STOP ACTIVE. Pending quotes cancelled and "+interrupted+" in-flight execution request(s) aborted. Already-submitted blockchain transactions cannot be reversed; check Solscan for any request that was already sent.");
-    }
     if (action.startsWith("trade:cancel:")) {
       const id = action.split(":")[2];
       pendingOrders.delete(id);
@@ -629,6 +607,6 @@ process.on("SIGINT",() => shutdown("SIGINT"));
 setInterval(priceAlertCheck, 60000);
 initSettings().catch(e => console.error("Settings database unavailable; continuing with temporary settings:",e.message)).finally(() => {
   bot.startPolling();
-  console.log("Token OS dashboard online; trading is halted by default. Emergency Stop cancels pending quotes and aborts active Jupiter execution requests where possible.");
+  console.log("Token OS dashboard online; Telegram commands and dashboard are active.");
 });
 process.on("beforeExit", () => { if (pool) pool.end().catch(() => {}); });
