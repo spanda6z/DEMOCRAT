@@ -1,35 +1,41 @@
 # DEMOCRAT — Solana Token OS
 
-Reconstruction of the Token OS Telegram dashboard shown in the supplied screenshots, alongside the existing Python Jupiter quote-inspection CLI.
+Telegram dashboard for monitoring a Solana token and one configured public wallet.
 
-## Telegram dashboard
+## Telegram features
 
-The Node.js bot provides:
-- Main menu with Start, Stop, Stats, Deposit, Strategy, Wallet, Schedule, Refresh Dashboard, and Price & Balance.
-- Token symbol, contract address, USD price, market cap/FDV, and SOL balance.
-- Strategy presets matching the screenshots: Aggressive (0.08 SOL / 5–20s), Normal (0.05 SOL / 8–45s), Stealth (0.02 SOL / 30–120s).
-- UTC schedule matching the screenshots: 08:00–12:00, 14:00–18:00, 20:00–23:00.
-- Chat-ID access restriction.
-- Automatic dashboard refresh every five minutes while monitoring is running and the UTC schedule is active.
+- Dashboard: token symbol, contract address, USD price, market cap/FDV, SOL balance, and token balance.
+- Commands: `/start`, `/menu`, `/dashboard`, `/refresh`, `/balance`, `/stats`, `/strategy`, `/wallet`, `/deposit`, `/schedule`, `/stop`, and `/help`.
+- Inline controls for monitoring state, strategy display, wallet information, schedule, and refresh.
+- Refresh edits the current dashboard message when possible instead of posting a new dashboard each time.
+- Market data is cached briefly to reduce repeated external requests.
+- Telegram access is restricted to the configured `TELEGRAM_CHAT_ID`.
+- UTC schedule shown: 08:00–12:00, 14:00–18:00, and 20:00–23:00.
 
-Start and Stop control dashboard monitoring state only. Strategy amounts and intervals are retained as reference settings, not used to automatically place trades. Wallet functions display one configured public address and its SOL balance; this version does not generate batches of wallets, distribute SOL, or recycle funds.
+## Display-only strategy presets
+
+- Aggressive: 0.30 SOL / 5–20s
+- Normal: 0.17 SOL / 8–45s
+- Stealth: 0.09 SOL / 30–120s
+
+These values are reference settings only. Start/Stop toggles the dashboard's monitoring indicator; it does not start or stop trading.
 
 ## Run the Telegram bot
 
-1. Install Node.js 18 or newer.
+1. Use Node.js 18 or newer.
 2. Run `npm install`.
-3. Copy `.env.example` to `.env`.
+3. Set the environment variables from `.env.example`.
 4. Set `TELEGRAM_BOT_TOKEN` and your numeric `TELEGRAM_CHAT_ID`.
 5. Optionally set `SOLANA_PUBLIC_KEY` and `SOLANA_RPC_URL`.
 6. Run `npm start`.
 7. Open the bot in Telegram and send `/start`.
 
-Token market data is retrieved from DexScreener. SOL balance is retrieved from the configured Solana RPC endpoint.
+Token price and market-cap data come from DexScreener. SOL and SPL token balances are read from the configured Solana RPC endpoint.
 
 ## Python quote CLI
 
-The existing `main.py` provides Jupiter buy/sell quote inspection. It does not sign or broadcast transactions. Install Python dependencies with `pip install -r requirements.txt` and run `python main.py --help`.
+The existing `main.py` provides Jupiter quote inspection. It does not sign or broadcast transactions. Install Python dependencies with `pip install -r requirements.txt` and run `python main.py --help`.
 
 ## Safety and scope
 
-This repository does not run coordinated wallet trading, wash trading, artificial volume generation, market-cap targeting, automated trade loops, or automated SOL transfers. Mainnet trading can result in irreversible loss. Never commit API tokens, private keys, or seed phrases. Keep your real `.env` file private.
+This repository does not execute trades, generate artificial volume, coordinate self-trading, target market-cap inflation, or transfer SOL. It does not store or require a private key or seed phrase. Never commit secrets. Verify any wallet address independently before sending funds.
