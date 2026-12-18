@@ -218,7 +218,7 @@ async function handleCommand(msg, command) {
 for (const command of ["start","menu","dashboard","refresh","balance","stop","stats","strategy","wallet","deposit","schedule","alerts","clearalert","help"]) {
   bot.onText(new RegExp("^\\/" + command + "(?:@\\w+)?(?:\\s|$)"), msg => handleCommand(msg,command));
 }
-bot.onText(/^\\/alert(?:@\\w+)?(?:\\s|$)/, msg => setPriceAlert(msg));
+bot.onText(/^\/alert(?:@\\w+)?(?:\\s|$)/, msg => setPriceAlert(msg));
 bot.on("callback_query", async q => {
   const chat = q.message?.chat?.id;
   if (!authorized(chat)) return bot.answerCallbackQuery(q.id,{text:"Unauthorized"});
