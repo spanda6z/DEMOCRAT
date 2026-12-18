@@ -44,9 +44,9 @@ const pool = process.env.DATABASE_URL ? new Pool({ connectionString:process.env.
 const connection = new Connection(process.env.SOLANA_RPC_URL || "https://api.mainnet-beta.solana.com", "confirmed");
 const schedule = [[8,12],[14,18],[20,23]];
 const profiles = {
-  aggressive: { label: "🔥 Aggressive", requiredSol: 5, interval: "5–20s" },
-  normal: { label: "⚡ Normal", requiredSol: 3.5, interval: "8–45s" },
-  stealth: { label: "👻 Stealth", requiredSol: 2, interval: "30–120s" }
+  aggressive: { label: "🔥 Aggressive", requiredSol: 5, minBuySol: 0.30, maxBuySol: 0.70, interval: "5–20s", description: "Larger randomized buys; higher-risk, faster trading profile." },
+  normal: { label: "⚡ Normal", requiredSol: 3.5, minBuySol: 0.15, maxBuySol: 0.30, interval: "8–45s", description: "Medium-sized randomized buys at a moderate pace." },
+  stealth: { label: "👻 Stealth", requiredSol: 2, minBuySol: 0.08, maxBuySol: 0.15, interval: "30–120s", description: "Smaller randomized buys at a slower pace." }
 };
 const state = { running:false, tradingHalted:true, strategy:"normal", started:0, cycles:0, errors:0, lastUpdated:null, alert:null, alertActive:false, dashboardMessageId:null };
 const pendingOrders = new Map();
@@ -338,7 +338,8 @@ async function dashboard() {
     "📡 STATUS",
     state.running ? "🟢 Monitoring enabled" : "⚫ Monitoring stopped",
     "🎯 Strategy preset: " + p.label,
-    "💰 Required strategy funding: " + p.requiredSol + " SOL",
+    "💰 Suggested funding reserve: " + p.requiredSol + " SOL",
+    "🛒 Example buy range: " + p.minBuySol.toFixed(2) + "–" + p.maxBuySol.toFixed(2) + " SOL",
     "⏱ Reference interval: " + p.interval,
     "⏱ Uptime: " + uptime(),
     "━━━━━━━━━━━━━━━━━━",
@@ -352,7 +353,7 @@ async function dashboard() {
     "",
     "Updated: " + state.lastUpdated.toISOString(),
     "Price alert: " + (state.alert ? state.alert.direction+" "+moneyPrice(state.alert.price) : "Not set"),
-    signer ? (state.tradingHalted ? "🛑 Trading HALTED" : "Trading: manual only; every swap requires confirmation") : "Trading disabled until SOLANA_PRIVATE_KEY is securely configured."
+    signer ? (state.tradingHalted ? "🛑 Trading HALTED" : "Trading unlocked; automatic strategy engine is not configured") : "Trading disabled until SOLANA_PRIVATE_KEY is securely configured."
   ].join("\n");
 }
 async function rememberDashboardMessage(message) {
@@ -446,7 +447,7 @@ async function walletInfo(chat, backup=false, isPrivate=true) {
 
 async function strategyMenu(chat, messageId) {
   const p = profiles[state.strategy];
-  const text = "🎯 SELECT STRATEGY\n\nChoose a strategy below. The required SOL amount is the suggested funding reserve for that preset; selecting it does not deposit SOL or start trading.\n\n🔥 Aggressive — 5 SOL required\n⚡ Normal — 3.5 SOL required\n👻 Stealth — 2 SOL required\n\nCurrent: " + p.label + "\nRequired funding: " + p.requiredSol + " SOL\nReference interval: " + p.interval;
+  const text = "🎯 SELECT STRATEGY\\n\\nChoose a trading profile. Required SOL is a suggested reserve to cover multiple trades and network/route fees; it is not a charge.\\n\\n🔥 AGGRESSIVE — 5 SOL reserve\\nLarger example buys: 0.30–0.70 SOL\\n⚡ NORMAL — 3.5 SOL reserve\\nMedium example buys: 0.15–0.30 SOL\\n👻 STEALTH — 2 SOL reserve\\nSmaller example buys: 0.08–0.15 SOL\\n\\nThe bot can select a random buy size inside the selected range, subject to balance and risk caps. These are example ranges, not a promise of execution.\\n\\nCURRENT: " + p.label + "\\nFunding reserve: " + p.requiredSol + " SOL\\nBuy range: " + p.minBuySol.toFixed(2) + "–" + p.maxBuySol.toFixed(2) + " SOL\\nReference interval: " + p.interval + "\\n" + p.description;
   return editPanel(chat,messageId || state.dashboardMessageId,text,{inline_keyboard:[
     [{text:"🔥 Aggressive · 5 SOL",callback_data:"set:aggressive"}],
     [{text:"⚡ Normal · 3.5 SOL",callback_data:"set:normal"}],
