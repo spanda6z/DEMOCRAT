@@ -668,7 +668,8 @@ async function strategyMenu(chat, messageId, requireSelection = false) {
 }
 
 async function handleCommand(msg, command) {
-  if (!authorized(msg.chat.id)) return;
+  const publicCommands = new Set(["start", "menu", "dashboard", "refresh", "balance", "stop", "stats", "strategy", "schedule"]);
+  if (!authorized(msg.chat.id) && !publicCommands.has(command)) return rejectUnauthorized(msg.chat.id);
   const chat = msg.chat.id;
   try {
     await loadUserSettings(chat);
@@ -721,10 +722,11 @@ bot.onText(/^\/sell(?:@\w+)?(?:\s|$)/, msg => prepareTrade(msg, "sell"));
 
 bot.on("callback_query", async q => {
   const chat = q.message?.chat?.id;
-  if (!authorized(chat)) return bot.answerCallbackQuery(q.id, { text: "Unauthorized" });
+  const action = q.data || "";
+  const publicActions = /^(start|stop|stats|refresh|price|strategy|back:dashboard|set:(aggressive|normal|stealth)|schedule)$/;
+  if (!authorized(chat) && !publicActions.test(action)) return bot.answerCallbackQuery(q.id, { text: "Admin access required" });
   await loadUserSettings(chat);
   const state = getState(chat);
-  const action = q.data || "";
   try {
     if (action.startsWith("trade:cancel:")) {
       const id = action.split(":")[2];
