@@ -54,6 +54,7 @@ const pendingOrders = new Map();
 let marketCache = { at:0, pair:null };
 
 function authorized(id) { return chatIds.includes(String(id)); }
+async function rejectUnauthorized(chat) { return reply(chat,"⛔ This Telegram account is not authorized to use this bot. Ask the bot administrator to add your numeric Telegram chat ID to Railway’s TELEGRAM_CHAT_ID variable."); }
 async function initSettings() {
   if (!pool) { console.warn("DATABASE_URL not set; settings and alerts will be temporary."); return; }
   await pool.query("CREATE TABLE IF NOT EXISTS bot_trade_limits (id TEXT PRIMARY KEY, day DATE NOT NULL, spent_lamports BIGINT NOT NULL DEFAULT 0)");
@@ -99,7 +100,7 @@ async function priceAlertCheck() {
   } catch(e) { state.errors++; console.error("Price alert check failed:",e.message); }
 }
 async function setPriceAlert(msg) {
-  if (!authorized(msg.chat.id)) return;
+  if (!authorized(msg.chat.id)) return rejectUnauthorized(msg.chat.id);
   const parts = String(msg.text || "").trim().split(/\\s+/);
   const direction = (parts[1] || "").toLowerCase();
   const price = Number(parts[2]);
@@ -450,7 +451,7 @@ function decryptWalletSecret(payload) {
 }
 async function generateWallet(msg) {
   const chat = msg.chat.id;
-  if (!authorized(chat)) return;
+  if (!authorized(chat)) return rejectUnauthorized(chat);
   if (msg.chat.type !== "private") return reply(chat,"For security, generate wallets only in a private chat with this bot.");
   if (!pool) return reply(chat,"Wallet generation is disabled until DATABASE_URL is configured for encrypted backup storage.");
   let key;
